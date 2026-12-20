@@ -142,7 +142,7 @@ def generate_demo_chain(index_choice: str, strike_count: int):
         dist = abs(i)
         ce_intrinsic = max(0.0, spot - strike)
         pe_intrinsic = max(0.0, strike - spot)
-        time_val = max(8.0, (step * 2.2) - dist * (step * 0.18))
+        time_val = max(8.0, (step * 2.2) - dist * (step * 0.16))
 
         ce_ltp = round(ce_intrinsic + time_val + random.uniform(-3, 3), 2)
         pe_ltp = round(pe_intrinsic + time_val + random.uniform(-3, 3), 2)
@@ -233,7 +233,7 @@ with st.expander("సెట్టింగ్స్ & Flattrade API లాగి
     with col_m2:
         index_choice = st.selectbox("ఇండెక్స్", ["NIFTY", "SENSEX"])
     with col_m3:
-        strike_count = st.slider("స్ట్రైక్స్ (+/-)", 5, 12, 7)
+        strike_count = st.slider("స్ట్రైక్స్ (+/-)", 5, 20, 10)
     with col_m4:
         candle_tf = st.selectbox("చార్ట్ టైమ్‌ఫ్రేమ్", ["1", "5", "15"], index=1, format_func=lambda x: f"{x} నిమి.")
 
@@ -339,10 +339,10 @@ elif sig_color == "error":
     st.error(f"*{action}* | సూచించిన ITM స్ట్రైక్: *{index_choice} {rec_strike} PE* | Spot SL: *{rec_sl:,.1f}* | Spot Target: *{rec_tgt:,.1f}*\n\n{reason}")
 else:
     st.warning(f"*{action}* | ATM: *{index_choice} {rec_strike}*\n\n{reason}")
-st.caption("గమనిక: ఇది PCR, Max OI మరియు EMA 9/21 ఆధారంగా చూపే సాంకేతిక సూచన మాత్రమే (అధ్యయనం/రెఫరెన్స్ కోసం). ట్రేడ్ తీసుకునే ముందు రిస్క్‌ను స్వయంగా పరిశీలించండి.")
+st.caption("గమనిక: ఇది PCR, Max OI మరియు EMA 9/21 ఆధారంగా చూపే సాంకేతిక సూచన మాత్రమే (రెఫరెన్స్ కోసం). ట్రేడ్ తీసుకునే ముందు రిస్క్‌ను స్వయంగా పరిశీలించండి.")
 
-# --- ట్యాబ్స్ (Live Chart, Option Chain, OI, Change in OI) ---
-tab_chart, tab1, tab2, tab3 = st.tabs(["Live Chart", "Option Chain", "Total OI Chart", "Change in OI"])
+# --- ట్యాబ్స్ (Live Chart + Change in OI ఒకే స్క్రీన్‌లో, Option Chain, Total OI) ---
+tab_chart, tab_chain, tab_oi = st.tabs(["Live Chart & Chg OI", f"Option Chain ({len(df)} స్ట్రైక్స్)", "Total OI Chart"])
 
 with tab_chart:
     if not df_candles.empty:
@@ -358,36 +358,50 @@ with tab_chart:
         fig_c.add_trace(go.Scatter(x=df_candles["Time"], y=df_candles["EMA9"], mode="lines", name="EMA 9", line=dict(color="#3b82f6", width=1.8)))
         fig_c.add_trace(go.Scatter(x=df_candles["Time"], y=df_candles["EMA21"], mode="lines", name="EMA 21", line=dict(color="#f59e0b", width=1.8)))
         fig_c.update_layout(
-            height=420,
+            height=380,
             xaxis_rangeslider_visible=False,
-            margin=dict(l=5, r=5, t=25, b=5),
+            margin=dict(l=5, r=5, t=30, b=5),
             title=f"{index_choice} ({candle_tf} నిమి.) — ట్రెండ్: {trend}",
         )
         st.plotly_chart(fig_c, use_container_width=True)
     else:
         st.info("లైవ్ క్యాండిల్ డేటా ప్రస్తుతానికి రాలేదు (మార్కెట్ తెరిచినప్పుడు కనిపిస్తుంది).")
 
-with tab1:
-    display_cols = ["CE_OI", "CE_ChgOI", "CE_Vol", "CE_LTP", "Strike", "PE_LTP", "PE_Vol", "PE_ChgOI", "PE_OI", "Zone"]
-    def highlight_zone(row):
-        if row["Zone"] == "ATM":
-            return ["background-color: rgba(250, 204, 21, 0.30); font-weight: bold"] * len(row)
-        return [""] * len(row)
-    st.dataframe(df[display_cols].style.apply(highlight_zone, axis=1), use_container_width=True, height=460)
-
-with tab2:
-    fig_oi = go.Figure()
-    fig_oi.add_trace(go.Bar(x=df["Strike"], y=df["CE_OI"], name="Call OI", marker_color="#ef4444"))
-    fig_oi.add_trace(go.Bar(x=df["Strike"], y=df["PE_OI"], name="Put OI", marker_color="#22c55e"))
-    fig_oi.update_layout(barmode="group", height=340, margin=dict(l=5, r=5, t=25, b=5))
-    st.plotly_chart(fig_oi, use_container_width=True)
-
-with tab3:
+    # Candlestick చార్ట్ కిందే Change in OI బార్ చార్ట్
     fig_chg = go.Figure()
     fig_chg.add_trace(go.Bar(x=df["Strike"], y=df["CE_ChgOI"], name="Call Chg OI", marker_color="#f97316"))
     fig_chg.add_trace(go.Bar(x=df["Strike"], y=df["PE_ChgOI"], name="Put Chg OI", marker_color="#10b981"))
-    fig_chg.update_layout(barmode="group", height=340, margin=dict(l=5, r=5, t=25, b=5))
+    fig_chg.update_layout(
+        barmode="group",
+        height=280,
+        margin=dict(l=5, r=5, t=30, b=5),
+        title="Strike-wise Change in OI (Call vs Put)",
+    )
     st.plotly_chart(fig_chg, use_container_width=True)
+
+with tab_chain:
+    display_cols = ["CE_OI", "CE_ChgOI", "CE_Vol", "CE_LTP", "Strike", "PE_LTP", "PE_Vol", "PE_ChgOI", "PE_OI", "Zone"]
+    def highlight_zone(row):
+        if row["Zone"] == "ATM":
+            return ["background-color: rgba(250, 204, 21, 0.32); font-weight: bold"] * len(row)
+        elif row["Zone"] == "ITM CE":
+            return ["background-color: rgba(34, 197, 94, 0.08)"] * len(row)
+        elif row["Zone"] == "ITM PE":
+            return ["background-color: rgba(239, 68, 68, 0.08)"] * len(row)
+        return [""] * len(row)
+    st.dataframe(df[display_cols].style.apply(highlight_zone, axis=1), use_container_width=True, height=560)
+
+with tab_oi:
+    fig_oi = go.Figure()
+    fig_oi.add_trace(go.Bar(x=df["Strike"], y=df["CE_OI"], name="Call OI", marker_color="#ef4444"))
+    fig_oi.add_trace(go.Bar(x=df["Strike"], y=df["PE_OI"], name="Put OI", marker_color="#22c55e"))
+    fig_oi.update_layout(
+        barmode="group",
+        height=380,
+        margin=dict(l=5, r=5, t=30, b=5),
+        title="Total Open Interest (Call vs Put)",
+    )
+    st.plotly_chart(fig_oi, use_container_width=True)
 
 st.caption(f"చివరి అప్‌డేట్: {time.strftime('%H:%M:%S')} | {sample_tsym}")
 

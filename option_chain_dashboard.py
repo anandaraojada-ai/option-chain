@@ -370,7 +370,7 @@ with st.expander("సెట్టింగ్స్ & API లాగిన్ (�
 
         if fyers_app_id:
             auth_link = f"{FYERS_AUTH_URL}?client_id={fyers_app_id.strip()}&redirect_uri={quote(fyers_redirect.strip(), safe='')}&response_type=code&state=sample"
-            st.markdown(f" [1. ఇక్కడ నొక్కి FYERS auth_code పొందండి]({auth_link})")
+            st.markdown(f"👉 [1. ఇక్కడ నొక్కి FYERS auth_code పొందండి]({auth_link})")
 
         fyers_auth_code = st.text_input("2. Redirect URL లోని auth_code పేస్ట్ చేయండి")
 
@@ -407,7 +407,7 @@ with st.expander("సెట్టింగ్స్ & API లాగిన్ (�
             expiry_filter = st.text_input("Expiry (ఉదా: NIFTY 24DEC26)", value=f"{index_choice} ")
 
         if api_key:
-            st.markdown(f" [1. ఇక్కడ నొక్కి request_code పొందండి]({FT_AUTH_URL.format(api_key=api_key)})")
+            st.markdown(f"👉 [1. ఇక్కడ నొక్కి request_code పొందండి]({FT_AUTH_URL.format(api_key=api_key)})")
 
         request_code = st.text_input("2. Redirect URL లోని request_code పేస్ట్ చేయండి")
 
@@ -544,4 +544,46 @@ with tab_chart:
 
     fig_chg = go.Figure()
     fig_chg.add_trace(go.Bar(x=df["Strike"], y=df["CE_ChgOI"], name="Call Chg OI", marker_color="#f97316"))
-    fig_chg.add_trace(go.Bar(x=df["Strike"], y=df
+    fig_chg.add_trace(go.Bar(x=df["Strike"], y=df["PE_ChgOI"], name="Put Chg OI", marker_color="#10b981"))
+    fig_chg.update_layout(
+        barmode="group",
+        height=280,
+        margin=dict(l=5, r=5, t=30, b=5),
+        title="Strike-wise Change in OI (Call vs Put)",
+    )
+    st.plotly_chart(fig_chg, use_container_width=True)
+
+with tab_chain:
+    if data_mode in ("Demo Mode", "FYERS Live API"):
+        display_cols = ["CE_Delta", "CE_IV", "CE_OI", "CE_ChgOI", "CE_Vol", "CE_LTP", "Strike", "PE_LTP", "PE_Vol", "PE_ChgOI", "PE_OI", "PE_IV", "PE_Delta", "Zone"]
+    else:
+        display_cols = ["CE_OI", "CE_ChgOI", "CE_Vol", "CE_LTP", "Strike", "PE_LTP", "PE_Vol", "PE_ChgOI", "PE_OI", "Zone"]
+
+    def highlight_zone(row):
+        if row["Zone"] == "ATM":
+            return ["background-color: rgba(250, 204, 21, 0.32); font-weight: bold"] * len(row)
+        elif row["Zone"] == "ITM CE":
+            return ["background-color: rgba(34, 197, 94, 0.08)"] * len(row)
+        elif row["Zone"] == "ITM PE":
+            return ["background-color: rgba(239, 68, 68, 0.08)"] * len(row)
+        return [""] * len(row)
+
+    st.dataframe(df[display_cols].style.apply(highlight_zone, axis=1), use_container_width=True, height=560)
+
+with tab_oi:
+    fig_oi = go.Figure()
+    fig_oi.add_trace(go.Bar(x=df["Strike"], y=df["CE_OI"], name="Call OI", marker_color="#ef4444"))
+    fig_oi.add_trace(go.Bar(x=df["Strike"], y=df["PE_OI"], name="Put OI", marker_color="#22c55e"))
+    fig_oi.update_layout(
+        barmode="group",
+        height=380,
+        margin=dict(l=5, r=5, t=30, b=5),
+        title="Total Open Interest (Call vs Put)",
+    )
+    st.plotly_chart(fig_oi, use_container_width=True)
+
+st.caption(f"చివరి అప్‌డేట్: {time.strftime('%H:%M:%S')} | {sample_tsym}")
+
+if auto_refresh and data_mode in ("FYERS Live API", "Flattrade Live API"):
+    time.sleep(refresh_sec)
+    st.rerun()

@@ -208,7 +208,7 @@ def fyers_build_chain_df(resp_json: dict, step: int):
 def fyers_get_candles(app_id: str, access_token: str, symbol: str, resolution: str = "5"):
     headers = {"Authorization": f"{app_id}:{access_token}"}
     now_ts = int(time.time())
-    from_ts = now_ts - (3 * 24 * 60 * 60)  # గత 3 రోజుల డేటా
+    from_ts = now_ts - (3 * 24 * 60 * 60)
     params = {
         "symbol": symbol,
         "resolution": str(resolution),
@@ -256,6 +256,8 @@ def generate_demo_chain(index_choice: str, strike_count: int):
         pe_ltp = round(pe_intrinsic + time_val + random.uniform(-3, 3), 2)
         ce_oi = int((1800000 if i >= 0 else 750000) * random.uniform(0.6, 1.5))
         pe_oi = int((1950000 if i <= 0 else 700000) * random.uniform(0.6, 1.5))
+        ce_chg = -245000 if i in (0, 1) else int(ce_oi * random.uniform(-0.10, 0.30))
+        pe_chg = 380000 if i in (0, -1) else int(pe_oi * random.uniform(-0.10, 0.35))
         ce_delta = round(max(0.05, min(0.95, 0.50 - i * 0.06)), 2)
         pe_delta = round(ce_delta - 1.0, 2)
         iv = round(13.5 + dist * 0.45, 2)
@@ -264,13 +266,13 @@ def generate_demo_chain(index_choice: str, strike_count: int):
             "CE_Delta": ce_delta,
             "CE_IV": iv,
             "CE_OI": ce_oi,
-            "CE_ChgOI": int(ce_oi * random.uniform(-0.15, 0.35)),
+            "CE_ChgOI": ce_chg,
             "CE_Vol": int(ce_oi * random.uniform(0.2, 0.9)),
             "CE_LTP": ce_ltp,
             "Strike": int(strike),
             "PE_LTP": pe_ltp,
             "PE_Vol": int(pe_oi * random.uniform(0.2, 0.9)),
-            "PE_ChgOI": int(pe_oi * random.uniform(-0.15, 0.35)),
+            "PE_ChgOI": pe_chg,
             "PE_OI": pe_oi,
             "PE_IV": round(iv + 0.3, 2),
             "PE_Delta": pe_delta,
@@ -290,10 +292,10 @@ def generate_demo_candles(spot: float, interval_min: int = 5):
     for i in range(bars):
         t = (start_dt + timedelta(minutes=interval_min * i)).strftime("%H:%M")
         open_p = round(price, 2)
-        drift = step_move * 0.14 if i > 15 else -step_move * 0.08
-        close_p = round(open_p + random.uniform(-step_move, step_move) + drift, 2)
-        high_p = round(max(open_p, close_p) + random.uniform(2, step_move * 0.6), 2)
-        low_p = round(min(open_p, close_p) - random.uniform(2, step_move * 0.6), 2)
+        drift = step_move * 0.22 if i > 20 else -step_move * 0.05
+        close_p = round(open_p + random.uniform(-step_move * 0.8, step_move) + drift, 2)
+        high_p = round(max(open_p, close_p) + random.uniform(2, step_move * 0.5), 2)
+        low_p = round(min(open_p, close_p) - random.uniform(2, step_move * 0.5), 2)
         rows.append({"Time": t, "Open": open_p, "High": high_p, "Low": low_p, "Close": close_p})
         price = close_p
 
@@ -302,17 +304,40 @@ def generate_demo_candles(spot: float, interval_min: int = 5):
     df_c["EMA21"] = df_c["Close"].ewm(span=21, adjust=False).mean()
     return df_c
 
-# --- రూల్-బేస్డ్ ట్రేడ్ రికమండేషన్ ---
-def build_trade_signal(index_choice: str, spot: float, atm: int, step: int, pcr: float, max_ce: int, max_pe: int, df_c: pd.DataFrame):
+# --- రూల్-బేస్డ్ ట్రేడ్ రికమండేషన్ & GAMMA BLAST ALERT ---
+def build_trade_signal(index_choice: str, spot: float, atm: int, step: int, pcr: float, max_ce: int, max_pe: int, df_c: pd.DataFrame, df_chain: pd.DataFrame):
     trend = "Sideways"
     ema9 = ema21 = spot
-    if not df_c.empty and len(df_c) >= 2:
+    breakout_up = False
+    breakout_dn = False
+
+    if not df_c.empty and len(df_c) >= 8:
         ema9 = float(df_c["EMA9"].iloc[-1])
         ema21 = float(df_c["EMA21"].iloc[-1])
+        last_close = float(df_c["Close"].iloc[-1])
+        prev_high = float(df_c["High"].iloc[-7:-1].max())
+        prev_low = float(df_c["Low"].iloc[-7:-1].min())
         if ema9 > ema21:
             trend = "Bullish"
         elif ema9 < ema21:
             trend = "Bearish"
+        breakout_up = last_close > prev_high
+        breakout_dn = last_close < prev_low
+
+    # ATM & దగ్గరి 1 స్ట్రైక్ వద్ద OI Unwinding చెక్
+    near_df = df_chain[df_chain["Strike"].isin([atm - step, atm, atm + step])]
+    near_ce_chg = int(near_df["CE_ChgOI"].sum()) if not near_df.empty else 0
+    near_pe_chg = int(near_df["PE_ChgOI"].sum()) if not near_df.empty else 0
+
+    gamma_alert = "NONE"
+    gamma_msg = "ప్రస్తుతం ప్రత్యేక Gamma Blast కన్ఫర్మేషన్ లేదు."
+
+    if trend == "Bullish" and breakout_up and near_ce_chg < 0 and near_pe_chg > 0:
+        gamma_alert = "CALL_GAMMA"
+        gamma_msg = f"GAMMA BLAST ALERT (BUY CE): ATM దగ్గర Call Unwinding ({near_ce_chg:,}) + Put Writing ({near_pe_chg:,}) + రేంజ్ బ్రేకౌట్ జరిగింది!"
+    elif trend == "Bearish" and breakout_dn and near_pe_chg < 0 and near_ce_chg > 0:
+        gamma_alert = "PUT_GAMMA"
+        gamma_msg = f"GAMMA BLAST ALERT (BUY PE): ATM దగ్గర Put Unwinding ({near_pe_chg:,}) + Call Writing ({near_ce_chg:,}) + రేంజ్ బ్రేకౌట్ జరిగింది!"
 
     if trend == "Bullish" and pcr >= 1.05:
         action = "BUY CE (బుల్లిష్ సెటప్)"
@@ -336,7 +361,7 @@ def build_trade_signal(index_choice: str, spot: float, atm: int, step: int, pcr:
         color = "warning"
         reason = f"ట్రెండ్ ({trend}) మరియు PCR ({pcr:.2f}) రెండూ ఒకే దిశలో లేవు. క్లియర్ బ్రేకౌట్ కోసం వేచి ఉండండి."
 
-    return action, strike, sl, tgt, color, reason, trend
+    return action, strike, sl, tgt, color, reason, trend, gamma_alert, gamma_msg
 
 # --- మొబైల్ ఫ్రెండ్లీ టాప్ సెట్టింగ్స్ ---
 st.title("Option Chain Pro")
@@ -502,19 +527,26 @@ cols[4].metric("Sup (Max PE)", f"{int(max_pe_strike):,}")
 if vix_val > 0:
     cols[5].metric("India VIX", f"{vix_val:.2f}")
 
-# --- ట్రేడ్ రికమండేషన్ బాక్స్ ---
-action, rec_strike, rec_sl, rec_tgt, sig_color, reason, trend = build_trade_signal(
-    index_choice, spot_price, int(atm_strike), step, pcr, int(max_ce_strike), int(max_pe_strike), df_candles
+# --- ట్రేడ్ రికమండేషన్ & GAMMA ALERT బాక్స్ ---
+action, rec_strike, rec_sl, rec_tgt, sig_color, reason, trend, gamma_alert, gamma_msg = build_trade_signal(
+    index_choice, spot_price, int(atm_strike), step, pcr, int(max_ce_strike), int(max_pe_strike), df_candles, df
 )
+
+if gamma_alert == "CALL_GAMMA":
+    st.success(f"⚡ **{gamma_msg}** | ITM స్ట్రైక్: **{index_choice} {int(atm_strike) - step} CE**")
+elif gamma_alert == "PUT_GAMMA":
+    st.error(f"⚡ **{gamma_msg}** | ITM స్ట్రైక్: **{index_choice} {int(atm_strike) + step} PE**")
+else:
+    st.info(f"⚡ **Gamma Blast Status:** {gamma_msg}")
 
 st.subheader("ట్రేడ్ రికమండేషన్ (PCR + OI + EMA 9/21)")
 if sig_color == "success":
-    st.success(f"*{action}* | సూచించిన ITM స్ట్రైక్: *{index_choice} {rec_strike} CE* | Spot SL: *{rec_sl:,.1f}* | Spot Target: *{rec_tgt:,.1f}*\n\n{reason}")
+    st.success(f"**{action}** | సూచించిన ITM స్ట్రైక్: **{index_choice} {rec_strike} CE** | Spot SL: **{rec_sl:,.1f}** | Spot Target: **{rec_tgt:,.1f}**\n\n{reason}")
 elif sig_color == "error":
-    st.error(f"*{action}* | సూచించిన ITM స్ట్రైక్: *{index_choice} {rec_strike} PE* | Spot SL: *{rec_sl:,.1f}* | Spot Target: *{rec_tgt:,.1f}*\n\n{reason}")
+    st.error(f"**{action}** | సూచించిన ITM స్ట్రైక్: **{index_choice} {rec_strike} PE** | Spot SL: **{rec_sl:,.1f}** | Spot Target: **{rec_tgt:,.1f}**\n\n{reason}")
 else:
-    st.warning(f"*{action}* | ATM: *{index_choice} {rec_strike}*\n\n{reason}")
-st.caption("గమనిక: ఇది PCR, Max OI మరియు EMA 9/21 ఆధారంగా చూపే సాంకేతిక సూచన మాత్రమే (రెఫరెన్స్ కోసం). ట్రేడ్ తీసుకునే ముందు రిస్క్‌ను స్వయంగా పరిశీలించండి.")
+    st.warning(f"**{action}** | ATM: **{index_choice} {rec_strike}**\n\n{reason}")
+st.caption("గమనిక: ఇది PCR, Max OI, Unwinding మరియు EMA 9/21 ఆధారంగా చూపే సాంకేతిక సూచన మాత్రమే (రెఫరెన్స్ కోసం). ట్రేడ్ తీసుకునే ముందు రిస్క్‌ను స్వయంగా పరిశీలించండి.")
 
 # --- ట్యాబ్స్ ---
 tab_chart, tab_chain, tab_oi = st.tabs(["Live Chart & Chg OI", f"Option Chain ({len(df)} స్ట్రైక్స్)", "Total OI Chart"])

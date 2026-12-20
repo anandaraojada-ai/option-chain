@@ -2,6 +2,7 @@ import hashlib
 import json
 import time
 import random
+from datetime import datetime, timedelta
 import requests
 import pandas as pd
 import plotly.graph_objects as go
@@ -44,6 +45,38 @@ def get_spot_price(uid: str, token: str, exch: str, symbol_token: str):
     if data.get("stat") == "Ok":
         return float(data.get("lp", 0))
     return 0.0
+
+def get_candles_live(uid: str, token: str, exch: str, symbol_token: str, interval: str = "5"):
+    end_ts = int(time.time())
+    start_ts = end_ts - (6 * 60 * 60)  # గత 6 గంటల డేటా
+    jdata = {
+        "uid": uid,
+        "exch": exch,
+        "token": symbol_token,
+        "st": str(start_ts),
+        "et": str(end_ts),
+        "intrv": str(interval),
+    }
+    res = post_api("TPSeries", jdata, token)
+    if isinstance(res, list) and len(res) > 0:
+        rows = []
+        for r in res:
+            try:
+                rows.append({
+                    "Time": r.get("time", ""),
+                    "Open": float(r.get("into", 0)),
+                    "High": float(r.get("inth", 0)),
+                    "Low": float(r.get("intl", 0)),
+                    "Close": float(r.get("intc", 0)),
+                })
+            except Exception:
+                continue
+        if rows:
+            df_c = pd.DataFrame(rows).iloc[::-1].reset_index(drop=True)
+            df_c["EMA9"] = df_c["Close"].ewm(span=9, adjust=False).mean()
+            df_c["EMA21"] = df_c["Close"].ewm(span=21, adjust=False).mean()
+            return df_c
+    return pd.DataFrame()
 
 def find_sample_option_symbol(uid: str, token: str, opt_exch: str, search_text: str):
     res = post_api("SearchScrip", {"uid": uid, "exch": opt_exch, "stext": search_text}, token)
@@ -131,17 +164,78 @@ def generate_demo_chain(index_choice: str, strike_count: int):
 
     return spot, atm, pd.DataFrame(rows)
 
+def generate_demo_candles(spot: float, interval_min: int = 5):
+    random.seed(101 + interval_min)
+    bars = 40
+    start_dt = datetime.now() - timedelta(minutes=interval_min * bars)
+    price = spot - (18 if spot < 40000 else 65)
+    step_move = 14 if spot < 40000 else 45
+    rows = []
+
+    for i in range(bars):
+        t = (start_dt + timedelta(minutes=interval_min * i)).strftime("%H:%M")
+        open_p = round(price, 2)
+        drift = step_move * 0.14 if i > 15 else -step_move * 0.08
+        close_p = round(open_p + random.uniform(-step_move, step_move) + drift, 2)
+        high_p = round(max(open_p, close_p) + random.uniform(2, step_move * 0.6), 2)
+        low_p = round(min(open_p, close_p) - random.uniform(2, step_move * 0.6), 2)
+        rows.append({"Time": t, "Open": open_p, "High": high_p, "Low": low_p, "Close": close_p})
+        price = close_p
+
+    df_c = pd.DataFrame(rows)
+    df_c["EMA9"] = df_c["Close"].ewm(span=9, adjust=False).mean()
+    df_c["EMA21"] = df_c["Close"].ewm(span=21, adjust=False).mean()
+    return df_c
+
+# --- రూల్-బేస్డ్ ట్రేడ్ రికమండేషన్ ---
+def build_trade_signal(index_choice: str, spot: float, atm: int, step: int, pcr: float, max_ce: int, max_pe: int, df_c: pd.DataFrame):
+    trend = "Sideways"
+    ema9 = ema21 = spot
+    if not df_c.empty and len(df_c) >= 2:
+        ema9 = float(df_c["EMA9"].iloc[-1])
+        ema21 = float(df_c["EMA21"].iloc[-1])
+        if ema9 > ema21:
+            trend = "Bullish"
+        elif ema9 < ema21:
+            trend = "Bearish"
+
+    if trend == "Bullish" and pcr >= 1.05:
+        action = "BUY CE (బుల్లిష్ సెటప్)"
+        strike = atm - step  # 1-Step ITM CE
+        sl = round(spot - (step * 0.6), 1)
+        tgt = round(spot + (step * 1.5), 1)
+        color = "success"
+        reason = f"EMA 9 ({ema9:,.1f}) > EMA 21 ({ema21:,.1f}) మరియు PCR ({pcr:.2f}) బలంగా ఉంది. Support: {int(max_pe):,}."
+    elif trend == "Bearish" and pcr <= 0.90:
+        action = "BUY PE (బేరిష్ సెటప్)"
+        strike = atm + step  # 1-Step ITM PE
+        sl = round(spot + (step * 0.6), 1)
+        tgt = round(spot - (step * 1.5), 1)
+        color = "error"
+        reason = f"EMA 9 ({ema9:,.1f}) < EMA 21 ({ema21:,.1f}) మరియు PCR ({pcr:.2f}) బలహీనంగా ఉంది. Resistance: {int(max_ce):,}."
+    else:
+        action = "WAIT / NO TRADE"
+        strike = atm
+        sl = 0.0
+        tgt = 0.0
+        color = "warning"
+        reason = f"ట్రెండ్ ({trend}) మరియు PCR ({pcr:.2f}) రెండూ ఒకే దిశలో లేవు. క్లియర్ బ్రేకౌట్ కోసం వేచి ఉండండి."
+
+    return action, strike, sl, tgt, color, reason, trend
+
 # --- మొబైల్ ఫ్రెండ్లీ టాప్ సెట్టింగ్స్ ---
 st.title("Option Chain Pro")
 
 with st.expander("సెట్టింగ్స్ & Flattrade API లాగిన్ (ఇక్కడ నొక్కండి)", expanded=True):
-    col_m1, col_m2, col_m3 = st.columns(3)
+    col_m1, col_m2, col_m3, col_m4 = st.columns(4)
     with col_m1:
         data_mode = st.selectbox("మోడ్", ["Demo Mode", "Flattrade Live API"])
     with col_m2:
         index_choice = st.selectbox("ఇండెక్స్", ["NIFTY", "SENSEX"])
     with col_m3:
         strike_count = st.slider("స్ట్రైక్స్ (+/-)", 5, 12, 7)
+    with col_m4:
+        candle_tf = st.selectbox("చార్ట్ టైమ్‌ఫ్రేమ్", ["1", "5", "15"], index=1, format_func=lambda x: f"{x} నిమి.")
 
     active_token = ""
     user_id = ""
@@ -192,6 +286,7 @@ step = 50 if index_choice == "NIFTY" else 100
 if data_mode == "Demo Mode":
     st.caption("Demo Mode: నమూనా డేటా కనిపిస్తోంది. రేపు Flattrade Live API ఎంచుకుని లైవ్ డేటా చూడండి.")
     spot_price, atm_strike, df = generate_demo_chain(index_choice, strike_count)
+    df_candles = generate_demo_candles(spot_price, int(candle_tf))
     sample_tsym = f"{index_choice} DEMO"
 else:
     if not (user_id and active_token):
@@ -216,6 +311,7 @@ else:
         st.stop()
 
     df = build_chain_dataframe(chain_resp["values"], user_id.strip(), active_token, opt_exch, spot_price, step)
+    df_candles = get_candles_live(user_id.strip(), active_token, spot_exch, spot_token, candle_tf)
 
 # --- KPI మెట్రిక్స్ ---
 total_ce_oi = int(df["CE_OI"].sum())
@@ -231,8 +327,45 @@ c3.metric("PCR", f"{pcr:.2f}", delta="Bullish" if pcr > 1.05 else ("Bearish" if 
 c4.metric("Res (Max CE)", f"{int(max_ce_strike):,}")
 c5.metric("Sup (Max PE)", f"{int(max_pe_strike):,}")
 
-# --- చార్ట్స్ (OI & Change in OI) ---
-tab1, tab2, tab3 = st.tabs(["Option Chain", "Total OI Chart", "Change in OI"])
+# --- ట్రేడ్ రికమండేషన్ బాక్స్ ---
+action, rec_strike, rec_sl, rec_tgt, sig_color, reason, trend = build_trade_signal(
+    index_choice, spot_price, int(atm_strike), step, pcr, int(max_ce_strike), int(max_pe_strike), df_candles
+)
+
+st.subheader("ట్రేడ్ రికమండేషన్ (PCR + OI + EMA 9/21)")
+if sig_color == "success":
+    st.success(f"*{action}* | సూచించిన ITM స్ట్రైక్: *{index_choice} {rec_strike} CE* | Spot SL: *{rec_sl:,.1f}* | Spot Target: *{rec_tgt:,.1f}*\n\n{reason}")
+elif sig_color == "error":
+    st.error(f"*{action}* | సూచించిన ITM స్ట్రైక్: *{index_choice} {rec_strike} PE* | Spot SL: *{rec_sl:,.1f}* | Spot Target: *{rec_tgt:,.1f}*\n\n{reason}")
+else:
+    st.warning(f"*{action}* | ATM: *{index_choice} {rec_strike}*\n\n{reason}")
+st.caption("గమనిక: ఇది PCR, Max OI మరియు EMA 9/21 ఆధారంగా చూపే సాంకేతిక సూచన మాత్రమే (అధ్యయనం/రెఫరెన్స్ కోసం). ట్రేడ్ తీసుకునే ముందు రిస్క్‌ను స్వయంగా పరిశీలించండి.")
+
+# --- ట్యాబ్స్ (Live Chart, Option Chain, OI, Change in OI) ---
+tab_chart, tab1, tab2, tab3 = st.tabs(["Live Chart", "Option Chain", "Total OI Chart", "Change in OI"])
+
+with tab_chart:
+    if not df_candles.empty:
+        fig_c = go.Figure()
+        fig_c.add_trace(go.Candlestick(
+            x=df_candles["Time"],
+            open=df_candles["Open"],
+            high=df_candles["High"],
+            low=df_candles["Low"],
+            close=df_candles["Close"],
+            name=index_choice,
+        ))
+        fig_c.add_trace(go.Scatter(x=df_candles["Time"], y=df_candles["EMA9"], mode="lines", name="EMA 9", line=dict(color="#3b82f6", width=1.8)))
+        fig_c.add_trace(go.Scatter(x=df_candles["Time"], y=df_candles["EMA21"], mode="lines", name="EMA 21", line=dict(color="#f59e0b", width=1.8)))
+        fig_c.update_layout(
+            height=420,
+            xaxis_rangeslider_visible=False,
+            margin=dict(l=5, r=5, t=25, b=5),
+            title=f"{index_choice} ({candle_tf} నిమి.) — ట్రెండ్: {trend}",
+        )
+        st.plotly_chart(fig_c, use_container_width=True)
+    else:
+        st.info("లైవ్ క్యాండిల్ డేటా ప్రస్తుతానికి రాలేదు (మార్కెట్ తెరిచినప్పుడు కనిపిస్తుంది).")
 
 with tab1:
     display_cols = ["CE_OI", "CE_ChgOI", "CE_Vol", "CE_LTP", "Strike", "PE_LTP", "PE_Vol", "PE_ChgOI", "PE_OI", "Zone"]

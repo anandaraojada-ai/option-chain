@@ -613,7 +613,56 @@ with tab_oi:
         title="Total Open Interest (Call vs Put)",
     )
     st.plotly_chart(fig_oi, use_container_width=True)
+    # --- GEX & DEX Bar Charts ---
+    if "CE_GEX" in df.columns and "PE_GEX" in df.columns:
+        gex_vals = df["CE_GEX"] - df["PE_GEX"]
+        gex_title = "Net Gamma Exposure (GEX)"
+    elif "CE_Gamma" in df.columns and "PE_Gamma" in df.columns:
+        gex_vals = (df["CE_OI"] * df["CE_Gamma"]) - (df["PE_OI"] * df["PE_Gamma"])
+        gex_title = "Net Gamma Exposure (GEX)"
+    else:
+        # లైవ్ గ్రీక్స్ లేకపోతే OI ఆధారిత అంచనా (Net OI Proxy)
+        gex_vals = df["PE_OI"] - df["CE_OI"]
+        gex_title = "Estimated GEX Proxy (Put OI - Call OI)"
 
+    fig_gex = go.Figure()
+    fig_gex.add_trace(go.Bar(
+        x=df["Strike"],
+        y=gex_vals,
+        name="Net GEX",
+        marker_color=["#22c55e" if v >= 0 else "#ef4444" for v in gex_vals],
+    ))
+    fig_gex.update_layout(
+        height=320,
+        margin=dict(l=5, r=5, t=30, b=5),
+        title=gex_title,
+    )
+    st.plotly_chart(fig_gex, use_container_width=True)
+
+    if "CE_DEX" in df.columns and "PE_DEX" in df.columns:
+        dex_vals = df["CE_DEX"] + df["PE_DEX"]
+        dex_title = "Net Delta Exposure (DEX)"
+    elif "CE_Delta" in df.columns and "PE_Delta" in df.columns:
+        dex_vals = (df["CE_OI"] * df["CE_Delta"]) + (df["PE_OI"] * df["PE_Delta"])
+        dex_title = "Net Delta Exposure (DEX)"
+    else:
+        # లైవ్ డెల్టా లేకపోతే CE/PE OI సమతుల్యత ఆధారిత అంచనా
+        dex_vals = (df["CE_OI"] * 0.5) - (df["PE_OI"] * 0.5)
+        dex_title = "Estimated DEX Proxy (Delta-Weighted OI)"
+
+    fig_dex = go.Figure()
+    fig_dex.add_trace(go.Bar(
+        x=df["Strike"],
+        y=dex_vals,
+        name="Net DEX",
+        marker_color=["#3b82f6" if v >= 0 else "#f97316" for v in dex_vals],
+    ))
+    fig_dex.update_layout(
+        height=320,
+        margin=dict(l=5, r=5, t=30, b=5),
+        title=dex_title,
+    )
+    st.plotly_chart(fig_dex, use_container_width=True)
 st.caption(f"చివరి అప్‌డేట్: {time.strftime('%H:%M:%S')} | {sample_tsym}")
 
 if auto_refresh and data_mode in ("FYERS Live API", "Flattrade Live API"):

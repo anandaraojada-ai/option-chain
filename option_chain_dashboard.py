@@ -663,6 +663,53 @@ with tab_oi:
         title=dex_title,
     )
     st.plotly_chart(fig_dex, use_container_width=True)
+    # --- AOC-Style Support / Resistance & WTB / WTT Analysis ---
+    st.subheader(" AOC Style: Support & Resistance Status")
+
+    def aoc_status(df_in, oi_col):
+        top2 = df_in.nlargest(2, oi_col)
+        if len(top2) < 2:
+            return "—", "—", "Strong"
+        first_strike = top2.iloc[0]["Strike"]
+        first_oi = top2.iloc[0][oi_col]
+        second_strike = top2.iloc[1]["Strike"]
+        second_oi = top2.iloc[1][oi_col]
+        if first_oi <= 0:
+            return first_strike, "—", "Strong"
+        pct = (second_oi / first_oi) * 100
+        if pct >= 75:
+            direction = "WTT (Weak Towards Top)" if second_strike > first_strike else "WTB (Weak Towards Bottom)"
+            return first_strike, f"{second_strike} ({pct:.1f}%)", direction
+        return first_strike, f"{second_strike} ({pct:.1f}%)", "Strong"
+
+    res_strike, res_2nd, res_state = aoc_status(df, "CE_OI")
+    sup_strike, sup_2nd, sup_state = aoc_status(df, "PE_OI")
+
+    c1, c2 = st.columns(2)
+    with c1:
+        st.markdown(f"*Resistance (Max CE OI):* {res_strike}")
+        st.markdown(f"*స్థితి:* {res_state}")
+        st.caption(f"రెండవ అధిక CE OI: {res_2nd}")
+    with c2:
+        st.markdown(f"*Support (Max PE OI):* {sup_strike}")
+        st.markdown(f"*స్థితి:* {sup_state}")
+        st.caption(f"రెండవ అధిక PE OI: {sup_2nd}")
+
+    # మార్కెట్ మూడ్ (Strong/Weak ఆధారంగా)
+    if "WTB" in res_state and "Strong" in sup_state:
+        aoc_mood = " Bearish Pressure (Resistance WTB)"
+    elif "WTT" in sup_state and "Strong" in res_state:
+        aoc_mood = " Bullish Pressure (Support WTT)"
+    elif "WTT" in res_state and "WTT" in sup_state:
+        aoc_mood = " Strong Bullish Shift (Both WTT)"
+    elif "WTB" in res_state and "WTB" in sup_state:
+        aoc_mood = " Strong Bearish Shift (Both WTB)"
+    elif "Strong" in res_state and "Strong" in sup_state:
+        aoc_mood = " Rangebound / Sideways (Both Strong)"
+    else:
+        aoc_mood = " Mixed / Wait for Confirmation"
+
+    st.info(f"*AOC Market Bias:* {aoc_mood}")
 st.caption(f"చివరి అప్‌డేట్: {time.strftime('%H:%M:%S')} | {sample_tsym}")
 
 if auto_refresh and data_mode in ("FYERS Live API", "Flattrade Live API"):

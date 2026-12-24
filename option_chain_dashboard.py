@@ -18,6 +18,121 @@ st.set_page_config(
     initial_sidebar_state="collapsed",
 )
 
+# --- Streamlit Secrets నుండి సురక్షితంగా API వివరాలు తీసుకోవడం ---
+SECRET_FYERS_APP_ID = st.secrets.get("FYERS_APP_ID", "")
+SECRET_FYERS_SECRET = st.secrets.get("FYERS_SECRET_KEY", "")
+
+# --- Flattrade URLs ---
+FT_BASE_URL = "https://piconnect.flattrade.in/PiConnectAPI"
+FT_TOKEN_URL = "https://authapi.flattrade.in/trade/apitoken"
+FT_AUTH_URL = "https://auth.flattrade.in/?app_key={api_key}"
+
+# --- FYERS API v3 URLs ---
+FYERS_AUTH_URL = "https://api-t1.fyers.in/api/v3/generate-authcode"
+FYERS_TOKEN_URL = "https://api-t1.fyers.in/api/v3/validate-authcode"
+FYERS_CHAIN_URL = "https://api-t1.fyers.in/data/options-chain-v3"
+FYERS_HISTORY_URL = "https://api-t1.fyers.in/data/history"
+
+# --- Flattrade API ఫంక్షన్లు ---
+def ft_generate_access_token(api_key: str, api_secret: str, request_code: str):
+    raw = (api_key + request_code + api_secret).encode()
+    hashed_secret = hashlib.sha256(raw).hexdigest()
+    payload = {
+        "api_key": api_key,
+        "request_code": request_code,
+        "api_secret": hashed_secret,
+    }
+    resp = requests.post(FT_TOKEN_URL, json=payload, timeout=15)
+    data = resp.json()
+    if data.get("stat") == "Ok" and data.get("token"):
+        return data["token"], None
+    return None, data.get("emsg", str(data))
+
+def ft_post_api(endpoint: str, jdata: dict, access_token: str):
+    url = f"{FT_BASE_URL}/{endpoint}"
+    payload = f"jData={json.dumps(jdata)}&jKey={access_token}"
+    headers = {"Content-Type": "application/x-www-form-urlencoded"}
+    resp = requests.post(url, data=payload, headers=headers, timeout=15)
+    return resp.json()
+
+def ft_get_spot_price(uid: str, token: str, exch: str, symbol_token: str):
+    data = ft_post_api("GetQuotes", {"uid": uid, "exch": exch, "token": symbol_token}, token)
+    if data.get("stat") == "Ok":
+        return float(data.get("lp", 0))
+    return 0.0
+
+def ft_get_candles(uid: str, token: str, exch: str, symbol_token: str, interval: str = "5"):
+    end_ts = int(time.time())
+    start_ts = end_ts - (6 * 60 * 60)
+    jdata = {
+        "uid": uid,
+        "exch": exch,
+        "token": symbol_token,
+        "st": str(start_ts),
+        "et": str(end_ts),
+        "intrv": str(interval),
+    }
+    res = ft_post_api("TPSeries", jdata, token)
+    if isinstance(res, list) and len(res) > 0:
+        rows = []
+        for r in res:
+            try:
+                rows.append({
+                    "Time": r.get("time", ""),
+                    "Open": float(r.get("into", 0)),
+                    "High": float(r.get("inth", 0)),
+                    "Low": float(r.get("intl", 0)),
+                    "Close": float(r.get("intc", 0)),
+                })
+            except Exception:
+                continue
+        if rows:
+            df_c = pd.DataFrame(rows).iloc[::-1].reset_index(drop=True)
+            df_c["EMA9"] = df_c["Close"].ewm(span=9, adjust=False).mean()
+            df_c["EMA21"] = df_c["Close"].ewm(span=21, adjust=False).mean()
+            return df_c
+    return pd.DataFrame()
+
+def ft_find_sample_symbol(uid: str, token: str, opt_exch: str, search_text: str):
+    res = ft_post_api("SearchScrip", {"uid": uid, "exch": opt_exch, "stext": search_text}, token)
+    if res.get("stat") == "Ok" and res.get("values"):
+        return res["values"][0].get("tsym")
+    return None
+
+def ft_fetch_option_chain(uid: str, token: str, opt_exch: str, tsym: str, center_strike: float, count: int):
+    jdata = {
+        "uid": uid,
+        "exch": opt_exch,
+        "tsym": tsym,
+        "strprc": str(int(center_strike)),
+        "cnt": str(count),
+    }
+    return ft_post_api("GetOptionChain", jdata, token)
+
+def ft_build_chain_df(values: list, uid: str, token: str, opt_exch: str, spot: float, step: int):
+    rows_by_strike = {}
+    for item in values:
+        strike = float(item.get("strprc", 0))
+        opt_type = item.get
+import json
+import time
+import random
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+from urllib.parse import quote
+import requests
+import pandas as pd
+import plotly.graph_objects as go
+import streamlit as st
+
+IST = ZoneInfo("Asia/Kolkata")
+
+st.set_page_config(
+    page_title="Option Chain Pro",
+    layout="wide",
+    initial_sidebar_state="collapsed",
+)
+
 # --- Flattrade URLs ---
 FT_BASE_URL = "https://piconnect.flattrade.in/PiConnectAPI"
 FT_TOKEN_URL = "https://authapi.flattrade.in/trade/apitoken"
